@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "exp8_math", "code"))
 sys.dont_write_bytecode = True   # keep ../exp8_math/code free of __pycache__
 sys.modules.setdefault("mcqa", types.SimpleNamespace(loop_signals=lambda t: {"repetitive_end": None}))  # mathqa imports it
 import mathqa as Q  # noqa: E402
-from kernel import check_edit  # noqa: E402
+from kernel import check_edit, open_in  # noqa: E402
 
 MLX = importlib.util.find_spec("mlx_lm") is not None   # Mac: mlx-lm generates; elsewhere torch does
 
@@ -87,11 +87,11 @@ class Server:
     def __init__(self, cfg, work):
         from transformers import AutoTokenizer
         self.cfg, self.work, self.lim, self.frozen = cfg, work, cfg["limits"], set(cfg["frozen"])
-        self.model_dir = os.path.realpath(os.path.join(work, "model"))
+        self.model_dir = cfg["model_dir"]
         self.tok = AutoTokenizer.from_pretrained(self.model_dir)
         gc = json.load(open(os.path.join(self.model_dir, "generation_config.json")))
         self.eos = sorted({self.tok.eos_token_id} | set(np.atleast_1d(gc.get("eos_token_id", [])).tolist()))
-        self.practice = {r["id"]: r for p in sorted(glob.glob(os.path.join(work, "practice", "*.jsonl")))
+        self.practice = {r["id"]: r for p in sorted(glob.glob(os.path.join(cfg["practice_dir"], "*.jsonl")))
                          for r in map(json.loads, open(p))}
         self.tm = self.mlx = None
 
@@ -105,9 +105,12 @@ class Server:
 
     def edits(self):
         """the current edit, checked again like save_edit (an edit written around save_edit is refused here too)"""
-        files = {os.path.basename(p)[:-4]: p for p in glob.glob(os.path.join(self.work, "edited", "*.npy"))}
+        files = [os.path.basename(p)[:-4] for p in glob.glob(os.path.join(self.work, "edited", "*.npy"))]
         w0 = self.originals(files)
-        out = {n: np.load(p) for n, p in sorted(files.items())}
+        out = {}
+        for n in sorted(files):
+            with open_in(self.work, f"edited/{n}.npy", "rb") as fh:
+                out[n] = np.load(fh)
         for n, w in out.items():
             why = f"unknown tensor {n}" if n not in w0 else check_edit(n, w, w0[n], self.frozen)
             if why:
@@ -129,7 +132,7 @@ class Server:
             f"model must be original, edited or both (both only for generate), not {which!r}"
         edit = self.edits() if which != "original" else {}
         if req.get("type") == "teacher_forced":
-            res = self.teacher_forced(req, edit, os.path.join(self.work, f"fwd_{k}"))
+            res = self.teacher_forced(req, edit, f"fwd_{k}")
         elif req.get("type") == "generate":
             missing = [i for i in req.get("problems", []) if i not in self.practice]
             assert not missing, f"no practice problems with the ids {missing[:5]}"
@@ -142,7 +145,7 @@ class Server:
                 f"at most {self.lim['gen_max']} answers per pass (both models together)"
             res = self.generate([dict(r, sample=s) for r in rows for s in range(n)], models, edit,
                                 min(int(req.get("max_tokens", self.lim["max_tokens"])), self.lim["max_tokens"]),
-                                os.path.join(self.work, f"gen_{k}"))
+                                self.work, f"gen_{k}")
         else:
             raise ValueError('type must be "teacher_forced" or "generate"')
         return {"ok": True, "type": req["type"], "model": which, **res, "s": round(time.time() - t, 1)}
@@ -193,7 +196,6 @@ class Server:
             for hk in hooks:
                 hk.remove()
             swap_torch(m, old)
-        os.makedirs(out, exist_ok=True)
         files = {}
         for key, a in res.items():   # per-token arrays right-padded (ids with -1, values with NaN); reduced ones stacked
             if red == "none" or not key.startswith(("hidden_", "mlp_")):
@@ -202,12 +204,14 @@ class Server:
                 for i, r in enumerate(a):
                     pad[i, :len(r)] = r
                 a = pad
-            np.save(os.path.join(out, key + ".npy"), np.asarray(a))
+            with open_in(self.work, f"{out}/{key}.npy", "wb") as fh:
+                np.save(fh, np.asarray(a))
             files[key] = list(np.shape(a))
-        json.dump({"lengths": lens, "reduce": red, "files": files}, open(os.path.join(out, "meta.json"), "w"))
-        return {"lengths": lens, "files": files, "results": os.path.basename(out) + "/"}
+        with open_in(self.work, f"{out}/meta.json", "w") as fh:
+            json.dump({"lengths": lens, "reduce": red, "files": files}, fh)
+        return {"lengths": lens, "files": files, "results": out + "/"}
 
-    def generate(self, rows, models, edit, cap, prefix):
+    def generate(self, rows, models, edit, cap, folder, prefix):
         prompts = [self.tok.apply_chat_template([{"role": "user", "content": r["problem"] if r.get("raw") else
                                                   Q.build_prompt(r["problem"])}], tokenize=False,
                                                 add_generation_prompt=True, enable_thinking=True) for r in rows]
@@ -224,7 +228,7 @@ class Server:
                                     "correct": bool(r["answer"] is not None and Q.is_correct(pred, r["answer"])),
                                     "loop": bool(Q.loop_signals(text)["verbatim_loop_end"])})
             path = f"{prefix}_{which}.jsonl" if len(models) > 1 else f"{prefix}.jsonl"
-            with open(path, "w") as f:
+            with open_in(folder, path, "w") as f:
                 f.writelines(json.dumps(x) + "\n" for x in recs[which])
             out[which] = summary(recs[which])
         if len(models) > 1:

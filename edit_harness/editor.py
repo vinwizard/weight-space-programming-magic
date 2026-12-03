@@ -28,7 +28,7 @@ class ClaudeCLI:
         if os.environ.get("ANTHROPIC_API_KEY"):
             raise SystemExit("ANTHROPIC_API_KEY is set, so claude -p would bill the API instead of the Claude Code plan: "
                              "unset it, or use the anthropic backend on purpose")
-        self.cfg, self.cwd, self.session, self.usage = cfg, cwd, None, None
+        self.cfg, self.cwd, self.session, self.usage, self.served = cfg, cwd, None, None, None
 
     def new_thread(self):
         self.session = None
@@ -46,13 +46,13 @@ class ClaudeCLI:
             raise RuntimeError(f"claude -p exit {p.returncode}: {p.stderr[-2000:] or p.stdout[-2000:]}") from None
         if out.get("is_error"):
             raise RuntimeError(f"claude -p: {out.get('result')}")
-        self.session, self.usage = out["session_id"], out.get("usage")
+        self.session, self.usage, self.served = out["session_id"], out.get("usage"), sorted(out.get("modelUsage") or {})
         return out["result"]
 
 
 class OpenAIChat:
     def __init__(self, cfg, cwd):
-        self.cfg, self.usage = cfg, None
+        self.cfg, self.usage, self.served = cfg, None, None
         self.new_thread()
 
     def new_thread(self):
@@ -69,6 +69,7 @@ class OpenAIChat:
             out = json.load(r)
         answer = out["choices"][0]["message"].get("content") or ""
         self.messages, self.usage = msgs + [{"role": "assistant", "content": answer}], out.get("usage")
+        self.served = out.get("model")
         return answer
 
 
@@ -79,7 +80,7 @@ class AnthropicAPI:
     def __init__(self, cfg, cwd):
         import anthropic
         self.client = anthropic.Anthropic(api_key=os.environ[cfg.get("api_key_env", "ANTHROPIC_API_KEY")])
-        self.cfg, self.usage = cfg, None
+        self.cfg, self.usage, self.served = cfg, None, None
         self.new_thread()
 
     def new_thread(self):
@@ -95,4 +96,5 @@ class AnthropicAPI:
         if m.stop_reason == "refusal":
             raise RuntimeError(f"the model refused: {m.stop_details}")
         self.messages, self.usage = msgs + [{"role": "assistant", "content": m.content}], m.usage.model_dump()
+        self.served = m.model
         return "".join(b.text for b in m.content if b.type == "text")

@@ -88,12 +88,13 @@ class Session(unittest.TestCase):
         self.assertIn("THIS IS A RESTARTED CONVERSATION", p[4])          # handoff after every 4 replies
         self.assertIn("Forward pass done (read 1 of 2", p[4])
         self.assertIn("failed and was not counted: RuntimeError: worker failed", p[5])
-        self.assertIn("already ran this exact request", p[6])
+        self.assertIn("Forward pass done (read 2 of 2", p[6])
         self.assertIn("No read passes are left", p[7])
         self.assertIn("had no ```python or ```forward block", p[8])
         self.assertEqual((ed.threads, st["done"], st["R"], st["G"], st["runs"], st["requests"]), (2, True, 2, 1, 3, 4))
         r = lambda *f: os.path.join(self.run_dir, *f)  # noqa: E731
         self.assertEqual(driver.read(r("final_answer.md")), "Final: I changed w.")
+        self.assertIn("served_model", json.loads(driver.read(r("turns/t001/run.json"))))
         cfg = json.loads(driver.read(r("config.json")))
         for k in ("harness_git_sha", "prompt_sha256", "model_sha256", "packages", "sandbox", "editor", "budget", "seed"):
             self.assertIn(k, cfg)
@@ -142,6 +143,23 @@ class KernelTest(unittest.TestCase):
         self.assertIn("[output cut at 500 characters]", k.run("print('x' * 600)"))
         self.assertIn("timed out after 5 s", k.run("import time; time.sleep(30)"))
         self.assertIn("NameError", k.run("a"))   # restarted: variables are gone
+
+    def test_env_has_no_secrets(self):
+        with mock.patch.dict(os.environ, {"MY_API_KEY": "secret"}):
+            self.assertEqual(self.kernel().run("os.environ.get('MY_API_KEY')"), "(no output)")
+
+    def test_planted_symlinks_are_not_followed(self):
+        outside = os.path.join(self.tmp, "heldout", "answers.json")
+        os.symlink(outside, os.path.join(self.work, "notes.md"))
+        os.symlink(outside, os.path.join(self.work, "gen_1.jsonl"))
+        cfg = {"budget": {"R": 1, "G": 1, "python": 1}}
+        st = {"turn": 1, "R": 0, "G": 0, "runs": 0}
+        self.assertNotIn("secret", driver.handoff(cfg, st, self.work, "task", "last"))
+        with K.open_in(self.work, "gen_1.jsonl", "w") as f:
+            f.write("results")
+        self.assertEqual(driver.read(outside), "secret")
+        self.assertEqual(driver.read(os.path.join(self.work, "gen_1.jsonl")), "results")
+        self.assertFalse(os.path.islink(os.path.join(self.work, "gen_1.jsonl")))
 
     def test_sandbox(self):
         if K.sandbox(self.work, [], [])[0] == "none":
@@ -213,7 +231,8 @@ class EditorTest(unittest.TestCase):
     def test_anthropic(self):
         calls = []
         blocks = [types.SimpleNamespace(type="thinking", thinking=""), types.SimpleNamespace(type="text", text="ok")]
-        final = types.SimpleNamespace(stop_reason="end_turn", content=blocks, usage=mock.Mock(model_dump=lambda: {}))
+        final = types.SimpleNamespace(stop_reason="end_turn", content=blocks, model="claude-opus-5-5",
+                                        usage=mock.Mock(model_dump=lambda: {}))
 
         class Messages:
             def stream(self, **kw):
@@ -224,6 +243,7 @@ class EditorTest(unittest.TestCase):
             ed = E.make({"backend": "anthropic", "model": "claude-opus-5-5", "effort": "max", "api_key_env": "K"}, ".")
             self.assertEqual(ed.reply("a"), "ok")
             ed.reply("b")
+        self.assertEqual(ed.served, "claude-opus-5-5")
         self.assertEqual(calls[1]["messages"][1], {"role": "assistant", "content": blocks})
         self.assertEqual((calls[0]["thinking"], calls[0]["output_config"]), ({"type": "adaptive"}, {"effort": "max"}))
 

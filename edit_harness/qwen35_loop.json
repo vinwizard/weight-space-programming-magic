@@ -16,7 +16,6 @@
  "max_turns": 400,
  "timeout_s": 900,
  "max_out": 10000,
- "deny_read": [],
  "text": {
   "arch": "Qwen3.5-0.8B (text part: 24 layers of width 1,024; layers 3, 7, 11, 15, 19 and 23 are full-attention layers with 8 query heads and 2 key/value heads of size 256 and a gated output, the other 18 are Gated DeltaNet linear-attention layers with 16 heads of size 128; each layer has a SwiGLU MLP of width 3,584; RMSNorm; vocabulary 248,320; input embedding and output layer tied)",
   "bench": "MATH-500 and GSM8K",

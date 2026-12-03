@@ -21,7 +21,7 @@ from importlib import metadata
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import editor as E  # noqa: E402
-from kernel import Kernel, edit_hash, sandbox  # noqa: E402
+from kernel import Kernel, edit_hash, open_in, sandbox  # noqa: E402
 
 BLOCK = re.compile(r"```(python|forward)[ \t]*\n(.*?)```", re.S)
 PACKAGES = ("numpy", "torch", "transformers", "safetensors", "mlx", "mlx-lm", "math-verify")
@@ -46,6 +46,10 @@ def sha256_file(p):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def model_hashes(d):
+    return {f: sha256_file(os.path.join(d, f)) for f in sorted(os.listdir(d)) if f.endswith(".safetensors")}
+
+
 def sh(*cmd):
     return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
 
@@ -59,7 +63,8 @@ def setup(cfg_path, run):
     for d in ("turns", "requests", "editor_cwd", work):
         os.makedirs(os.path.join(run, d), exist_ok=True)
     for k in ("model", "practice"):   # the kernel sees model/ and practice/ in its folder, as the paper's /model, /practice
-        os.symlink(os.path.realpath(os.path.join(base, cfg[k + "_dir"])), os.path.join(work, k))
+        cfg[k + "_dir"] = os.path.realpath(os.path.join(base, cfg[k + "_dir"]))   # the harness reads these, not work/
+        os.symlink(cfg[k + "_dir"], os.path.join(work, k))
     prompt = read(os.path.join(base, cfg["prompt"]))
     fill = {k: f"{v:,}" if isinstance(v, int) else v for k, v in {
         **cfg["text"], **cfg["limits"], **cfg["budget"], "frozen": ", ".join(cfg["frozen"]),
@@ -71,13 +76,11 @@ def setup(cfg_path, run):
             return metadata.version(p)
         except metadata.PackageNotFoundError:
             return None
-    model = os.path.join(work, "model")
     cfg.update(
         harness_git_sha=sh("git", "-C", HERE, "rev-parse", "HEAD") + ("-dirty" if sh(
             "git", "-C", HERE, "status", "--porcelain", "--untracked-files=no") else ""),
         prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
-        model_sha256={f: sha256_file(os.path.join(model, f)) for f in sorted(os.listdir(model))
-                      if f.endswith(".safetensors")},
+        model_sha256=model_hashes(cfg["model_dir"]),
         python=sys.version.split()[0], packages={p: version(p) for p in PACKAGES},
         sandbox=sandbox(work, [], [])[0], started=datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"))
     dump(os.path.join(run, "config.json"), cfg)
@@ -91,9 +94,13 @@ def left(cfg, st):
 
 def handoff(cfg, st, work, task, last, kernel_line="Your kernel is still running with its variables."):
     """a fresh conversation every handoff_every replies (and after a harness restart), as the paper's harness did"""
-    notes = read(os.path.join(work, "notes.md"))[-8000:] if os.path.exists(os.path.join(work, "notes.md")) else ""
-    edited = sorted(f[:-4] for f in os.listdir(os.path.join(work, "edited"))) if os.path.isdir(
-        os.path.join(work, "edited")) else []
+    try:
+        with open_in(work, "notes.md") as f:
+            notes = f.read()[-8000:]
+    except OSError:
+        notes = ""
+    ed = os.path.join(work, "edited")
+    edited = sorted(f[:-4] for f in os.listdir(ed)) if os.path.isdir(ed) and not os.path.islink(ed) else []
     return (f"{task}\n\nTHIS IS A RESTARTED CONVERSATION (to keep it short): {st['turn']} replies happened before. "
             f"{left(cfg, st)} Python runs used: {st['runs']} of {cfg['budget']['python']}. {kernel_line} Tensors "
             f"currently edited: {edited}. Files in your folder: {sorted(os.listdir(work))}. YOUR NOTEBOOK (notes.md, last "
@@ -108,13 +115,13 @@ def run(cfg_path, run_dir, editor=None, server=None):
     def log(line):
         write(path("loop.log"), f"[{datetime.datetime.now().astimezone():%Y-%m-%dT%H:%M:%S%z}] {line}\n", "a")
     st = json.loads(read(path("state.json"))) if os.path.exists(path("state.json")) else {
-        "turn": 0, "runs": 0, "R": 0, "G": 0, "requests": 0, "since_handoff": 0, "handoffs": 0, "seen": {},
+        "turn": 0, "runs": 0, "R": 0, "G": 0, "requests": 0, "since_handoff": 0, "handoffs": 0,
         "done": False, "next": task, "last": ""}
     if st["done"]:
         return st
     ed = editor or E.make(cfg["editor"], path("editor_cwd"))
-    kern = Kernel(work, cfg["frozen"], [os.path.join(work, "model"), os.path.join(work, "practice")],
-                  [os.path.dirname(os.path.abspath(run_dir)), *cfg.get("deny_read", [])], cfg["timeout_s"],
+    kern = Kernel(work, cfg["frozen"], [cfg["model_dir"], cfg["practice_dir"]],
+                  [os.path.dirname(os.path.abspath(run_dir))], cfg["timeout_s"],
                   cfg["max_out"], path("kernel.log"))
     if kern.sandbox == "none":
         log("WARNING: no sandbox-exec or bwrap: the kernel is not confined")
@@ -146,7 +153,7 @@ def run(cfg_path, run_dir, editor=None, server=None):
             kind = m[1] if m else None
             why = reply[:m.start()].strip() if m else ""
             dump(os.path.join(d, "run.json"), {"wall_s": round(time.time() - t0, 1), "editor": cfg["editor"],
-                                               "usage": getattr(ed, "usage", None), "block": kind,
+                                               "usage": getattr(ed, "usage", None), "served_model": getattr(ed, "served", None), "block": kind,
                                                "session": getattr(ed, "session", None), "explained": bool(why)})
             if why:
                 write(path("explanations.md"), f"## turn {t}\n\n{why}\n\n", "a")
@@ -198,8 +205,6 @@ def forward(cfg, st, work, body, srv, path, t1):
     st["requests"] += 1
     k = st["requests"]
     dump(path("requests", f"fwd_{k}.json"), req)
-    key = hashlib.sha256((json.dumps(req, sort_keys=True) + (req.get("model", "original") != "original" and
-                                                            edit_hash(work) or "")).encode()).hexdigest()[:16]
     try:
         res = srv.run(req, k)
     except Exception as e:  # noqa: BLE001 - a failed pass is free
@@ -210,11 +215,8 @@ def forward(cfg, st, work, body, srv, path, t1):
     if not res.get("ok"):
         return f"The forward pass failed and was not counted: {res['error']}"
     st[cur] += 1
-    again = f" Note: pass request {st['seen'][key]} already ran this exact request on these exact weights." \
-        if key in st["seen"] else ""
-    st["seen"][key] = k
     return (f"Forward pass done ({name} {st[cur]} of {cfg['budget'][cur]}, {res.get('s')} s); results in your folder."
-            f"{again} Summary: {json.dumps(res)} {left(cfg, st)}")
+            f" Summary: {json.dumps(res)} {left(cfg, st)}")
 
 
 def heldout(n):
@@ -238,6 +240,7 @@ def evaluate(run_dir, n=100):
     import fwd_server as F
     import st_numpy as S
     cfg, work = json.loads(read(os.path.join(run_dir, "config.json"))), os.path.join(run_dir, "work")
+    assert model_hashes(cfg["model_dir"]) == cfg["model_sha256"], "the model's files changed since the run started"
     srv = F.Server(cfg, work)
     edit, out = srv.edits(), os.path.join(run_dir, "eval")
     os.makedirs(out, exist_ok=True)
@@ -245,7 +248,7 @@ def evaluate(run_dir, n=100):
     dump(os.path.join(out, "manifest.json"), {
         k: {"shape": list(w.shape), "relative_change": float(np.linalg.norm(w - w0[k]) / np.linalg.norm(w0[k])),
             "sha256_bf16": hashlib.sha256(S.bf16_bits(w).tobytes()).hexdigest()} for k, w in edit.items()})
-    res = srv.generate(heldout(n), ["original", "edited"], edit, cfg["limits"]["max_tokens"], os.path.join(out, "heldout"))
+    res = srv.generate(heldout(n), ["original", "edited"], edit, cfg["limits"]["max_tokens"], out, "heldout")
     dump(os.path.join(out, "scores.json"), {"n_per_set": n, "edit_hash": edit_hash(work), **res})
     return res
 

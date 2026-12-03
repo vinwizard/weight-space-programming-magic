@@ -1,7 +1,6 @@
 """The editor's persistent Python kernel (exp 8's, exp8_math/runs/p50c/message.txt:8): one child process that exec()s
 every code block into the same globals, like a notebook. It runs confined: no network, writes only in its work folder, and
-no reads of the home folder, the run's parent folder or the config's deny_read folders, except the work
-folder, the model, the practice problems and Python itself (macOS sandbox-exec; Linux bubblewrap).
+no reads of the home folder or the run's parent folder, except the work folder, the model, the practice problems and Python itself (macOS sandbox-exec; Linux bubblewrap).
 check_edit() is the one copy of save_edit's refusal rules; the forward-pass tool applies it again before using an edit.
     child: python -I kernel.py <work dir> <frozen tensor names as JSON>"""
 import ast
@@ -76,6 +75,27 @@ def edit_hash(work):
     return h.hexdigest()[:16] if files else ""
 
 
+def open_in(work, rel, mode="r"):
+    """open work/rel without following a symlink the editor planted; writing replaces whatever is there"""
+    fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        *dirs, leaf = rel.split("/")
+        for d in dirs:
+            if "w" in mode:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(d, dir_fd=fd)
+            fd, old = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd), fd
+            os.close(old)
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        if "w" in mode:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(leaf, dir_fd=fd)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        return os.fdopen(os.open(leaf, flags, 0o644, dir_fd=fd), mode)
+    finally:
+        os.close(fd)
+
+
 def sandbox(work, allow_read, deny_read):
     """(name, command prefix) that confines the kernel; ('none', []) when neither tool is installed"""
     allow = [os.path.realpath(p) for p in (work, *allow_read, sys.prefix, sys.base_prefix, __file__)]
@@ -106,7 +126,8 @@ class Kernel:
         os.makedirs(tmp, exist_ok=True)
         self.err = open(self.log, "a")   # the kernel's stderr: C-level output and crashes
         self.p = subprocess.Popen(self.prefix + [sys.executable, "-I", os.path.abspath(__file__), self.work,
-                                                 json.dumps(self.frozen)], env={**os.environ, "TMPDIR": tmp},
+                                                 json.dumps(self.frozen)], env={**{k: v for k, v in os.environ.items() if k in ("PATH", "HOME")
+                                                    or k.endswith("_NUM_THREADS")}, "TMPDIR": tmp},
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True)
         if self._read(300) != "ready":
             raise RuntimeError(f"the kernel did not start (see {self.log})")
