@@ -87,7 +87,7 @@ Choose the editor with `"editor"` in the config (copy `qwen35_loop.json` to a ne
   fallback, so every turn comes from the configured model.
 - **`"unload": true`** in `"editor"` (Ollama only) is for a machine that cannot hold the editor and the forward models
   at once, such as a 24 GB Mac. The editor leaves memory before each forward pass and before `eval`, and the forward
-  models leave it after each pass. Both load again when needed.
+  models leave it after each pass. Both load again when needed. `eval` also works with Ollama stopped.
 
 A 25-pass run at the 8,192-token cap takes about 6 hours on the M5 Pro, mostly generation (about 1,000 tokens/s).
 The held-out eval takes about 50 minutes, or half that when the session submitted no edit (one pass then serves both).
