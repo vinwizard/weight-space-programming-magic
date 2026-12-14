@@ -7,7 +7,8 @@ any editor model:
 
 - **Editor:** Claude through Claude Code (`claude -p` on your plan login), any OpenAI-compatible endpoint (Ollama,
   LM Studio, vLLM, llama.cpp, paid APIs), or the Claude API. One setting chooses it, and the protocol is the same for
-  all of them: one ```` ```python ```` or ```` ```forward ```` block per reply, as in the paper.
+  all of them: one ```` ```python ```` or ```` ```forward ```` block per reply, as in the paper. A forward block can
+  also name a JSON request that the editor's Python saved in its folder: `{"file": "request.json"}`.
 - **Blind:** the editor has no tools of its own. Its Python runs in a sandboxed kernel with no network that cannot
   write outside its folder and cannot read your home folder, other runs or the held-out tests. It sees the model and
   the practice problems. The held-out score is computed after the session ends.
@@ -80,12 +81,16 @@ Choose the editor with `"editor"` in the config (copy `qwen35_loop.json` to a ne
   because `claude -p` would then bill that key. Never use `--bare` for this: it reads only API keys.
 - **`openai`** fits any local server. Ollama cuts prompts to its context window, so start it with
   `OLLAMA_CONTEXT_LENGTH=65536 ollama serve`. The conversation grows to tens of thousands of tokens before each
-  handoff.
+  handoff. `python` and `forward` are also declared as tools, because Ollama deletes a block written as a native tool
+  call otherwise. If the server refuses requests with tools, add `"params": {"tools": null}`.
 - **`anthropic`** is the paid Claude API (`pip install anthropic`). It uses adaptive thinking and no server-side model
   fallback, so every turn comes from the configured model.
+- **`"unload": true`** in `"editor"` (Ollama only) is for a machine that cannot hold the editor and the forward models
+  at once, such as a 24 GB Mac. The editor leaves memory before each forward pass and before `eval`, and the forward
+  models leave it after each pass. Both load again when needed.
 
 A 25-pass run at the 8,192-token cap takes about 6 hours on the M5 Pro, mostly generation (about 1,000 tokens/s).
-The held-out eval takes about 50 minutes.
+The held-out eval takes about 50 minutes, or half that when the session submitted no edit (one pass then serves both).
 
 ## A run folder
 

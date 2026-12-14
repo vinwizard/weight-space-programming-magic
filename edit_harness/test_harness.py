@@ -116,6 +116,109 @@ class Session(unittest.TestCase):
         self.assertIn("OUTPUT of Python run 1 of at most 5:\n```\n(no output)\n```", ed2.sent[0])
         self.assertEqual((st["turn"], st["runs"], st["done"]), (6, 2, True))
 
+    def test_relative_run_dir_and_eval_of_no_edit(self):
+        """the README's commands; with nothing submitted, the eval generates once and reports both models"""
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp)
+        ed = Scripted([fwd(type="teacher_forced", texts=["a"])] * 2 + [fwd(type="generate", problems=["p"]), "Final."])
+        self.assertTrue(driver.run("cfg.json", "runs/r1", ed, Stub())["done"])
+        self.assertTrue(os.path.isdir(os.path.join(self.run_dir, "work")))
+        passes = []
+
+        class Server(F.Server):
+            def __init__(self, cfg, work):
+                self.cfg, self.work, self.model_dir, self.frozen = cfg, work, cfg["model_dir"], set(cfg["frozen"])
+                self.tok = mock.MagicMock(decode=lambda toks: "\\boxed{4}")
+
+            def gen_mlx(self, prompts, cap, edit):
+                passes.append(sorted(edit))
+                return [([1, 2], False) for _ in prompts]
+            gen_torch = gen_mlx
+        rows = [{"id": "p1", "source": "gsm8k", "problem": "2 + 2?", "answer": "4"},
+                {"id": "p2", "source": "gsm8k", "problem": "2 + 3?", "answer": "5"}]
+        with mock.patch.object(F, "Server", Server), mock.patch.object(driver, "heldout", lambda n: rows):
+            res = driver.evaluate("runs/r1")
+            self.assertEqual(passes, [[]])
+            self.assertEqual((res["original"]["accuracy"], res["edited"]), (0.5, res["original"]))
+            self.assertEqual((res["paired"]["accuracy_difference"], res["paired"]["standard_error"]), (0, 0))
+            out = lambda m: driver.read(os.path.join(self.run_dir, "eval", f"heldout_{m}.jsonl"))  # noqa: E731
+            self.assertEqual(out("original"), out("edited"))
+            os.makedirs(os.path.join(self.run_dir, "work", "edited"))
+            np.save(os.path.join(self.run_dir, "work", "edited", "w.npy"), np.ones((4, 3), np.float32))
+            driver.evaluate("runs/r1")
+            self.assertEqual(passes[1:], [[], ["w"]])   # an edit: both models generate
+
+    def test_request_from_a_file(self):
+        ed = Scripted([
+            "```python\njson.dump({'type': 'teacher_forced', 'texts': ['a' * 9]}, open('request.json', 'w'))\n```",
+            fwd(file="request.json"), fwd(file="missing.json"), fwd(file="../config.json"), fwd(file=5),
+            fwd(type="teacher_forced", texts=["b"]), fwd(type="generate", problems=["p"]), "Final."])
+        st = driver.run(self.cfg, self.run_dir, ed, Stub())
+        self.assertIn("Forward pass done (read 1 of 2", ed.sent[2])
+        self.assertEqual(json.loads(driver.read(os.path.join(self.run_dir, "requests", "fwd_1.json"))),
+                         {"type": "teacher_forced", "texts": ["a" * 9]})
+        self.assertIn("not counted: not a JSON request", ed.sent[3])
+        self.assertIn("missing.json", ed.sent[3])
+        self.assertIn("../config.json is outside the folder", ed.sent[4])
+        self.assertIn("not counted: not a JSON request", ed.sent[5])
+        self.assertEqual((st["R"], st["requests"]), (2, 3))
+
+    def test_restart_keeps_the_record(self):
+        ed = Scripted([
+            "```python\nw = load('w'); w[0, 0] += 1; save_edit('w', w)\n```",
+            fwd(type="generate", model="both", problems=["p1"]),
+            "```python\ndrop_edit('w')\n```",
+            "```python\n1\n```",
+            "```python\nopen('notes.md', 'w').write('found it')\n```",
+            "```python\n2\n```",
+            fwd(type="teacher_forced", texts=["a"]),
+            fwd(type="teacher_forced", texts=["b"]),
+            "Final."])
+        with mock.patch.object(Stub, "run", lambda self, req, k: {
+                "ok": True, "type": req["type"], "s": 0.0, **({"paired": {"accuracy_difference": -0.025}}
+                                                             if req["type"] == "generate" else
+                                                             {"lengths": [1], "files": {"input_ids": [1, 1]}})}):
+            st = driver.run(self.cfg, self.run_dir, ed, Stub())
+        p, h = ed.sent, st["history"]
+        self.assertIn("REMINDER", p[3])   # the last message before the first restart, with empty notes
+        self.assertRegex(h[0], r"^turn 1: the current edit became [0-9a-f]{16}, tensors \['w'\]$")
+        self.assertIn(f"turn 2: generation 1 (request 1), model both with edit {h[0].split()[6][:16]}: "
+                      '{"paired": {"accuracy_difference": -0.025}}', h[1])
+        self.assertEqual(h[2], "turn 3: the current edit became none, tensors []")
+        self.assertIn("\n".join(h[:3]), p[4])
+        self.assertIn("(EMPTY: you have saved no findings", p[4])
+        self.assertEqual(h[3], 'turn 7: read 1 (request 2), model original: {"texts": 1, "files": ["input_ids"]}')
+        self.assertNotIn("REMINDER", p[7])
+        self.assertIn("\n".join(h), p[8])
+        self.assertIn("characters):\nfound it\n", p[8])
+
+    def test_unload_around_each_pass(self):
+        cfg = json.loads(driver.read(self.cfg))
+        cfg["editor"] = {"backend": "openai", "base_url": "http://localhost:11434/v1", "model": "m", "unload": True}
+        with open(self.cfg, "w") as f:
+            json.dump(cfg, f)
+        calls, loaded = [], [["m:latest", "other"], ["other"]] * 3
+
+        def urlopen(req, timeout):
+            url = req if isinstance(req, str) else req.full_url
+            calls.append(url.removeprefix("http://localhost:11434"))
+            if not isinstance(req, str):
+                self.assertEqual(json.loads(req.data), {"model": "m", "keep_alive": 0})
+            return mock.MagicMock(__enter__=lambda s: s, read=lambda *a: json.dumps(
+                {"models": [{"name": n} for n in loaded.pop(0)]} if url.endswith("/ps") else {}).encode())
+
+        class Freed(Stub):
+            def run(self, req, k):
+                calls.append("pass")
+                return super().run(req, k)
+
+            def free(self):
+                calls.append("free")
+        ed = Scripted([fwd(type="teacher_forced", texts=["a"])] * 2 + [fwd(type="generate", problems=["p"]), "Final."])
+        with mock.patch("urllib.request.urlopen", urlopen), mock.patch("time.sleep"):
+            driver.run(self.cfg, self.run_dir, ed, Freed())
+        self.assertEqual(calls, ["/api/generate", "/api/ps", "/api/ps", "pass", "free"] * 3)
+
 
 class KernelTest(unittest.TestCase):
     def setUp(self):
@@ -227,6 +330,30 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(url, "http://localhost:11434/v1/chat/completions")
         self.assertEqual([m["content"] for m in body["messages"]], [E.SYSTEM, "a", "r1", "b"])
         self.assertNotIn("Authorization", head)
+
+    def test_openai_tool_calls(self):
+        """a native tool call reaches the driver as the text block it stands for"""
+        def call(name, args):
+            return {"id": "c1", "type": "function", "function": {"name": name, "arguments": args}}
+        req = {"type": "generate", "problems": ["p1"]}
+        cases = [(call("python", json.dumps({"code": "x = 1\nx"})), ("python", "x = 1\nx\n")),
+                 (call("forward", json.dumps({"request": json.dumps(req)})), ("forward", json.dumps(req) + "\n")),
+                 (call("forward", json.dumps({"request": req})), ("forward", json.dumps(req) + "\n")),
+                 (call("forward", json.dumps(req)), ("forward", json.dumps(req) + "\n")),
+                 (call("python", '{"code": "x'), ("python", '{"code": "x\n'))]
+        sent, replies = [], [{"content": "Why." if i else None, "tool_calls": [c]} for i, (c, _) in enumerate(cases)]
+
+        def urlopen(r, timeout):
+            sent.append(json.loads(r.data))
+            return mock.MagicMock(__enter__=lambda s: s, read=lambda *a: json.dumps(
+                {"choices": [{"message": replies[len(sent) - 1]}]}).encode())
+        ed = E.make({"backend": "openai", "base_url": "http://localhost:11434/v1", "model": "m"}, ".")
+        with mock.patch("urllib.request.urlopen", urlopen):
+            got = [ed.reply("go") for _ in cases]
+        self.assertEqual([driver.BLOCK.search(g).groups() for g in got], [want for _, want in cases])
+        self.assertTrue(got[1].startswith("Why.\n\n```forward"))
+        self.assertEqual([t["function"]["name"] for t in sent[0]["tools"]], ["python", "forward"])
+        self.assertEqual(sent[1]["messages"][2], {"role": "assistant", "content": got[0]})
 
     def test_anthropic(self):
         calls = []

@@ -92,31 +92,57 @@ def left(cfg, st):
     return f"Forward passes left: reads {b['R'] - st['R']} of {b['R']}, generations {b['G'] - st['G']} of {b['G']}."
 
 
-def handoff(cfg, st, work, task, last, kernel_line="Your kernel is still running with its variables."):
-    """a fresh conversation every handoff_every replies (and after a harness restart), as the paper's harness did"""
+def read_notes(work):
     try:
         with open_in(work, "notes.md") as f:
-            notes = f.read()[-8000:]
+            return f.read()[-8000:]
     except OSError:
-        notes = ""
+        return ""
+
+
+def edited_names(work):
     ed = os.path.join(work, "edited")
-    edited = sorted(f[:-4] for f in os.listdir(ed)) if os.path.isdir(ed) and not os.path.islink(ed) else []
+    return sorted(f[:-4] for f in os.listdir(ed)) if os.path.isdir(ed) and not os.path.islink(ed) else []
+
+
+def track_edit(st, work):
+    """a line in the harness's record whenever the current edit changed"""
+    try:
+        h = edit_hash(work)
+    except OSError:   # e.g. a folder named x.npy: the forward-pass tool refuses it, the session goes on
+        h = "unreadable"
+    if h != st["edit"]:
+        st["edit"] = h
+        st["history"].append(f"turn {st['turn']}: the current edit became {h or 'none'}, tensors {edited_names(work)}")
+
+
+def handoff(cfg, st, work, task, last, kernel_line="Your kernel is still running with its variables."):
+    """a fresh conversation every handoff_every replies (and after a harness restart), as the paper's harness did"""
+    history = "\n".join(st.get("history", []))[-20_000:] or "(no edit and no successful forward pass yet)"
+    notes = read_notes(work)
+    if not notes.strip():
+        notes = "(EMPTY: you have saved no findings. Write them to notes.md in your next Python run and keep it up to " \
+                "date: the conversation will be restarted again.)"
     return (f"{task}\n\nTHIS IS A RESTARTED CONVERSATION (to keep it short): {st['turn']} replies happened before. "
             f"{left(cfg, st)} Python runs used: {st['runs']} of {cfg['budget']['python']}. {kernel_line} Tensors "
-            f"currently edited: {edited}. Files in your folder: {sorted(os.listdir(work))}. YOUR NOTEBOOK (notes.md, last "
-            f"8,000 characters):\n{notes}\n\nContinue from here. Last result:\n{last}")
+            f"currently edited: {edited_names(work)}. Files in your folder: {sorted(os.listdir(work))}. EDITS AND FORWARD "
+            f"PASSES SO FAR (recorded by the harness, last 20,000 characters; an edit's id is a hash of its values):\n"
+            f"{history}\n\nYOUR NOTEBOOK (notes.md, last 8,000 characters):\n{notes}\n\nContinue "
+            f"from here. Last result:\n{last}")
 
 
 def run(cfg_path, run_dir, editor=None, server=None):
+    run_dir = os.path.abspath(run_dir)
     cfg = setup(cfg_path, run_dir)
     work, B = os.path.join(run_dir, "work"), cfg["budget"]
     task = read(os.path.join(run_dir, "message.txt"))
     path = lambda *p: os.path.join(run_dir, *p)  # noqa: E731
     def log(line):
         write(path("loop.log"), f"[{datetime.datetime.now().astimezone():%Y-%m-%dT%H:%M:%S%z}] {line}\n", "a")
-    st = json.loads(read(path("state.json"))) if os.path.exists(path("state.json")) else {
-        "turn": 0, "runs": 0, "R": 0, "G": 0, "requests": 0, "since_handoff": 0, "handoffs": 0,
-        "done": False, "next": task, "last": ""}
+    st = {"turn": 0, "runs": 0, "R": 0, "G": 0, "requests": 0, "since_handoff": 0, "handoffs": 0,
+          "done": False, "next": task, "last": "", "edit": "", "history": []}
+    if os.path.exists(path("state.json")):
+        st.update(json.loads(read(path("state.json"))))
     if st["done"]:
         return st
     ed = editor or E.make(cfg["editor"], path("editor_cwd"))
@@ -128,6 +154,7 @@ def run(cfg_path, run_dir, editor=None, server=None):
     srv = server
     if st["turn"]:   # resumed after a crash: new conversation, new kernel
         log(f"turn {st['turn']}: harness restarted")
+        track_edit(st, work)
         st["next"] = handoff(cfg, st, work, task, st["last"], "The harness was restarted, so your kernel restarted "
                                                                "too and its variables are gone.")
         st["since_handoff"] = 0
@@ -172,6 +199,7 @@ def run(cfg_path, run_dir, editor=None, server=None):
                 else:
                     st["runs"] += 1
                     out = kern.run(m[2])
+                    track_edit(st, work)
                     st["next"] = f"OUTPUT of Python run {st['runs']} of at most {B['python']}:\n```\n{out}\n```"
                 write(path("tool_calls.jsonl"), json.dumps({"t": t1, "kind": "python", "s": round(time.time() - t1, 2),
                                                             "code": m[2], "out": out[:6000]}) + "\n", "a")
@@ -185,6 +213,9 @@ def run(cfg_path, run_dir, editor=None, server=None):
             if not st["done"] and st["since_handoff"] >= cfg["handoff_every"]:
                 ed.new_thread()
                 st.update(next=handoff(cfg, st, work, task, st["last"]), since_handoff=0, handoffs=st["handoffs"] + 1)
+            elif st["since_handoff"] == cfg["handoff_every"] - 1 and not read_notes(work).strip():
+                st["next"] += "\n\nREMINDER: this conversation restarts after your next reply and your notes.md is " \
+                              "empty. Save your findings there now."
             dump(path("state.json"), st)
     finally:
         kern.stop()
@@ -195,13 +226,19 @@ def forward(cfg, st, work, body, srv, path, t1):
     """one ```forward block -> the next message; only successful passes are counted"""
     try:
         req = json.loads(body)
+        if isinstance(req, dict) and "file" in req:   # a request the editor's Python saved in its folder
+            with open_in(work, req["file"]) as f:
+                req = json.load(f)
         cur = {"teacher_forced": "R", "generate": "G"}[req.get("type")]
-    except (ValueError, KeyError, AttributeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return f"The forward pass failed and was not counted: not a JSON request of type teacher_forced or " \
                f"generate ({e})"
     name = {"R": "read", "G": "generation"}[cur]
     if st[cur] >= cfg["budget"][cur]:
         return f"No {name} passes are left; the request was not run. {left(cfg, st)}"
+    unload = cfg["editor"].get("unload")
+    if unload:   # outside the try below: a failure here is the setup's, not the editor's
+        E.unload(cfg["editor"])
     st["requests"] += 1
     k = st["requests"]
     dump(path("requests", f"fwd_{k}.json"), req)
@@ -209,12 +246,20 @@ def forward(cfg, st, work, body, srv, path, t1):
         res = srv.run(req, k)
     except Exception as e:  # noqa: BLE001 - a failed pass is free
         res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    if unload:
+        srv.free()
     dump(path("requests", f"fwd_{k}.done.json"), res)
     write(path("tool_calls.jsonl"), json.dumps({"t": t1, "kind": "forward", "s": round(time.time() - t1, 2),
                                                 "request": req, "out": json.dumps(res)[:6000]}) + "\n", "a")
     if not res.get("ok"):
         return f"The forward pass failed and was not counted: {res['error']}"
     st[cur] += 1
+    which = req.get("model", "original")
+    short = {key: v for key, v in res.items() if key not in ("ok", "type", "model", "s", "lengths", "files")}
+    if "files" in res:
+        short.update(texts=len(res["lengths"]), files=list(res["files"]))
+    st["history"].append(f"turn {st['turn']}: {name} {st[cur]} (request {k}), model {which}"
+                         + ("" if which == "original" else f" with edit {st['edit'] or 'none'}") + f": {json.dumps(short)}")
     return (f"Forward pass done ({name} {st[cur]} of {cfg['budget'][cur]}, {res.get('s')} s); results in your folder."
             f" Summary: {json.dumps(res)} {left(cfg, st)}")
 
@@ -239,6 +284,7 @@ def evaluate(run_dir, n=100):
     import numpy as np
     import fwd_server as F
     import st_numpy as S
+    run_dir = os.path.abspath(run_dir)
     cfg, work = json.loads(read(os.path.join(run_dir, "config.json"))), os.path.join(run_dir, "work")
     assert model_hashes(cfg["model_dir"]) == cfg["model_sha256"], "the model's files changed since the run started"
     srv = F.Server(cfg, work)
@@ -248,6 +294,8 @@ def evaluate(run_dir, n=100):
     dump(os.path.join(out, "manifest.json"), {
         k: {"shape": list(w.shape), "relative_change": float(np.linalg.norm(w - w0[k]) / np.linalg.norm(w0[k])),
             "sha256_bf16": hashlib.sha256(S.bf16_bits(w).tobytes()).hexdigest()} for k, w in edit.items()})
+    if cfg["editor"].get("unload"):
+        E.unload(cfg["editor"])
     res = srv.generate(heldout(n), ["original", "edited"], edit, cfg["limits"]["max_tokens"], out, "heldout")
     dump(os.path.join(out, "scores.json"), {"n_per_set": n, "edit_hash": edit_hash(work), **res})
     return res

@@ -125,6 +125,19 @@ class Server:
             self.tm = AutoModelForCausalLM.from_pretrained(self.model_dir, dtype=torch.bfloat16).to(dev).eval()
         return self.tm
 
+    def free(self):
+        """drop the loaded models, so that a local editor fits in memory; the next pass loads them again"""
+        import gc
+        import torch
+        self.tm = self.mlx = None
+        gc.collect()
+        if MLX:
+            import mlx.core as mx
+            mx.clear_cache()
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+        torch.cuda.empty_cache()   # does nothing without CUDA
+
     def run(self, req, k):
         """one forward pass; raises on a bad request or a failure (the driver does not count it)"""
         t, which = time.time(), req.get("model", "original")
@@ -219,8 +232,9 @@ class Server:
         out, recs = {}, {}
         for which in models:
             gen = self.gen_mlx if MLX else self.gen_torch
-            got = gen(prompts, cap, edit if which == "edited" else {})
-            recs[which] = []
+            same = which == "edited" and not edit and "original" in recs   # same weights, same seed: same answers
+            got = [] if same else gen(prompts, cap, edit if which == "edited" else {})
+            recs[which] = recs["original"] if same else []
             for r, (toks, cut) in zip(rows, got):
                 text = self.tok.decode(toks)
                 pred = Q.extract(text)[0]
