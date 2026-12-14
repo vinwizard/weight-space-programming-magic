@@ -5,24 +5,21 @@ the layer's output (hidden state l+1, last 36 tokens; turns t017/t026/t043); ran
     python make_edit.py"""
 import os
 import shutil
-import sys
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.dont_write_bytecode = True   # keep ../code free of __pycache__
-sys.path.insert(0, os.path.join(HERE, "..", "code"))
-import st_numpy as S  # noqa: E402
+from exp8_common import HERE  # puts ../code on the path
+import st_numpy as S
 
 W = os.path.join(HERE, "weights")
-LAYERS, TOP, ALPHA = (15, 19), 64, 6.0
+NAMES = {l: f"model.language_model.layers.{l}.mlp.down_proj.weight" for l in (15, 19)}
+TOP, ALPHA = 64, 6.0
 
 if __name__ == "__main__":
     z = np.load(os.path.join(HERE, "out", "loop.npz"))
     base = S.load(os.path.join(W, "base", "model.safetensors"))
-    theirs = S.load(os.path.join(W, "their_edit", "model.safetensors"), [f"model.language_model.layers.{l}.mlp.down_proj.weight" for l in LAYERS])
-    for l in LAYERS:
-        name = f"model.language_model.layers.{l}.mlp.down_proj.weight"
+    theirs = S.load(os.path.join(W, "their_edit", "model.safetensors"), NAMES.values())
+    for l, name in NAMES.items():
         w0 = S.bf16_to_f32(base[name][1]).astype(np.float64)
         u = z["diff_h"][l + 1] / np.linalg.norm(z["diff_h"][l + 1])
         writes = u @ w0
@@ -39,9 +36,6 @@ if __name__ == "__main__":
         print(f"layer {l}: |cos(our u, their u)| {cos:.4f}; top-{TOP} columns shared with theirs "
               f"{len(set(top) & set(cols))}/{len(cols)}; |ours - theirs| / |their edit| {rel:.3f}")
     out = os.path.join(W, "our_edit")
-    os.makedirs(out, exist_ok=True)
-    for f in os.listdir(os.path.join(W, "base")):
-        if f != "model.safetensors":
-            shutil.copy(os.path.join(W, "base", f), out)
+    shutil.copytree(os.path.join(W, "base"), out, ignore=shutil.ignore_patterns("model.safetensors"), dirs_exist_ok=True)
     S.save(os.path.join(out, "model.safetensors"), base, {"format": "pt"})
     print(f"-> {out}")

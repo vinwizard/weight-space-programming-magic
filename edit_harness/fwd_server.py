@@ -10,14 +10,12 @@ import math
 import os
 import sys
 import time
-import types
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "exp8_math", "code"))
-sys.dont_write_bytecode = True   # keep ../exp8_math/code free of __pycache__
-sys.modules.setdefault("mcqa", types.SimpleNamespace(loop_signals=lambda t: {"repetitive_end": None}))  # mathqa imports it
+sys.path.insert(0, os.path.join(HERE, "..", "exp8_math", "local_repro"))
+import exp8_common  # noqa: E402, F401 - puts exp8_math/code on the path
 import mathqa as Q  # noqa: E402
 from kernel import check_edit, open_in  # noqa: E402
 
@@ -139,14 +137,14 @@ class Server:
         torch.cuda.empty_cache()   # does nothing without CUDA
 
     def run(self, req, k):
-        """one forward pass; raises on a bad request or a failure (the driver does not count it)"""
+        """one forward pass, of a type the driver checked; raises on a bad request or a failure (not counted)"""
         t, which = time.time(), req.get("model", "original")
-        assert which in ("original", "edited", "both") and (which != "both" or req.get("type") == "generate"), \
+        assert which in ("original", "edited", "both") and (which != "both" or req["type"] == "generate"), \
             f"model must be original, edited or both (both only for generate), not {which!r}"
         edit = self.edits() if which != "original" else {}
-        if req.get("type") == "teacher_forced":
+        if req["type"] == "teacher_forced":
             res = self.teacher_forced(req, edit, f"fwd_{k}")
-        elif req.get("type") == "generate":
+        else:
             missing = [i for i in req.get("problems", []) if i not in self.practice]
             assert not missing, f"no practice problems with the ids {missing[:5]}"
             rows = [self.practice[i] for i in req.get("problems", [])]
@@ -159,8 +157,6 @@ class Server:
             res = self.generate([dict(r, sample=s) for r in rows for s in range(n)], models, edit,
                                 min(int(req.get("max_tokens", self.lim["max_tokens"])), self.lim["max_tokens"]),
                                 self.work, f"gen_{k}")
-        else:
-            raise ValueError('type must be "teacher_forced" or "generate"')
         return {"ok": True, "type": req["type"], "model": which, **res, "s": round(time.time() - t, 1)}
 
     def teacher_forced(self, req, edit, out):

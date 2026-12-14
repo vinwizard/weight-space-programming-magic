@@ -2,8 +2,8 @@
 
 Experiment 8 gave an editor model the weights of Qwen3.5-0.8B, a Python kernel, a budget of forward passes and a
 `save_edit` tool, and let it search on its own for a weight edit that makes the model better at math
-(`../exp8_math/runs/p50c`). The paper's harness is not in the release. This folder rebuilds it for one machine, with
-any editor model:
+(`../exp8_math/runs/p50c`). The release does not include that harness (`../harness/` has only Experiment 6's sandbox
+and the Codex config). This folder rebuilds it for one machine, with any editor model:
 
 - **Editor:** Claude through Claude Code (`claude -p` on your plan login), any OpenAI-compatible endpoint (Ollama,
   LM Studio, vLLM, llama.cpp, paid APIs), or the Claude API. One setting chooses it, and the protocol is the same for
@@ -27,8 +27,9 @@ any editor model:
 | `qwen35_loop.json` | the first task: Qwen3.5-0.8B looping on math, 8,192-token cap, R = 14, G = 11 |
 | `test_harness.py` | offline tests: a scripted editor, a stub forward tool, the real kernel and sandbox |
 
-It reuses `../exp8_math/local_repro` (the model download and the venv), `../exp8_math/code/mathqa.py` (the prompt,
-the answer extraction, math-verify grading, the verbatim-loop test) and `../exp8_math/code/st_numpy.py`.
+It reuses `../exp8_math/local_repro` (the model download, the venv, and the held-out problems of `exp8_common.py`),
+`../exp8_math/code/mathqa.py` (the prompt, the answer extraction, math-verify grading, the verbatim-loop test) and
+`../exp8_math/code/st_numpy.py`.
 
 ## Setup
 
@@ -37,7 +38,7 @@ The sandbox is macOS's built-in `sandbox-exec`.
 
 ```sh
 cd exp8_math/local_repro
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.11 or newer
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   # Python 3.12 or newer
 .venv/bin/python download.py                                          # Qwen3.5-0.8B (1.6 GB) -> weights/base
 cd ../../edit_harness
 PY=../exp8_math/local_repro/.venv/bin/python
@@ -96,7 +97,7 @@ The held-out eval takes about 50 minutes, or half that when the session submitte
 
 `message.txt` (the filled-in task), `config.json` (everything pinned), `turns/tNNN/{prompt.txt, answer.md, run.json}`,
 `tool_calls.jsonl`, `requests/fwd_<k>.json` and `.done.json`, `explanations.md`, `loop.log`, `state.json`,
-`final_answer.md`, `kernel.log`, `work/` (the editor's folder: `notes.md`, `edited/*.npy` = the submitted edit,
+`final_answer.md`, `kernel.log`, `editor_cwd/` (the empty folder `claude -p` runs in), `work/` (the editor's folder: `notes.md`, `edited/*.npy` = the submitted edit,
 `fwd_<k>/`, `gen_<k>*.jsonl`), and after `eval`, `eval/{scores.json, manifest.json, heldout_*.jsonl}`.
 `manifest.json` holds each edited tensor's relative change and the sha256 of its bfloat16 values.
 
