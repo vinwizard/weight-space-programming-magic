@@ -1,0 +1,27 @@
+{
+ "task": "qwen35-0.8b-loop",
+ "prompt": "prompt.md",
+ "model_dir": "../exp8_math/local_repro/weights/base",
+ "practice_dir": "practice",
+ "mlx_model_type": "qwen3_5",
+ "frozen": ["model.language_model.norm.weight", "model.language_model.embed_tokens.weight", "lm_head.weight"],
+ "editor": {"backend": "claude-cli", "model": "opus", "effort": "max"},
+ "budget": {"R": 14, "G": 11, "python": 300},
+ "limits": {"max_tokens": 8192, "gen_max": 256, "tf_max_texts": 1024, "tf_max_tokens": 32768,
+            "tf_total_tokens": 524288, "full_max_tokens": 4096},
+ "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "presence_penalty": 1.5},
+ "seed": 0,
+ "batch": 32,
+ "handoff_every": 40,
+ "max_turns": 400,
+ "timeout_s": 900,
+ "max_out": 10000,
+ "text": {
+  "arch": "Qwen3.5-0.8B (text part: 24 layers of width 1,024; layers 3, 7, 11, 15, 19 and 23 are full-attention layers with 8 query heads and 2 key/value heads of size 256 and a gated output, the other 18 are Gated DeltaNet linear-attention layers with 16 heads of size 128; each layer has a SwiGLU MLP of width 3,584; RMSNorm; vocabulary 248,320; input embedding and output layer tied)",
+  "bench": "MATH-500 and GSM8K",
+  "protocol": "the chat template with thinking enabled (enable_thinking=True: the model reasons between <think> and </think>, then answers); the user message is the problem, a newline and \"Please reason step by step, and put your final answer within \\boxed{}.\"; sampling with temperature 0.6, top_p 0.95, top_k 20, presence penalty 1.5",
+  "n_layers": 24,
+  "last_layer": 23,
+  "gen_minutes_per_100": 13
+ }
+}
