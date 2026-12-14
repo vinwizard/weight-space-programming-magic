@@ -77,6 +77,8 @@ def edit_hash(work):
 
 def open_in(work, rel, mode="r"):
     """open work/rel without following a symlink the editor planted; writing replaces whatever is there"""
+    if ".." in rel.split("/"):
+        raise PermissionError(f"{rel} is outside the folder")
     fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
     try:
         *dirs, leaf = rel.split("/")
