@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.error
 from unittest import mock
 
 import numpy as np
@@ -147,6 +148,13 @@ class Session(unittest.TestCase):
             np.save(os.path.join(self.run_dir, "work", "edited", "w.npy"), np.ones((4, 3), np.float32))
             driver.evaluate("runs/r1")
             self.assertEqual(passes[1:], [[], ["w"]])   # an edit: both models generate
+            cfg = json.loads(driver.read(os.path.join(self.run_dir, "config.json")))
+            cfg["editor"] = {"base_url": "http://localhost:11434/v1", "model": "m", "unload": True}
+            driver.dump(os.path.join(self.run_dir, "config.json"), cfg)
+            for e in (urllib.error.URLError("refused"), urllib.error.HTTPError("", 404, "no such model", None, None)):
+                with mock.patch("urllib.request.urlopen", side_effect=e) as urlopen:
+                    self.assertEqual(driver.evaluate("runs/r1")["original"]["accuracy"], 0.5)
+                    urlopen.assert_called_once()
 
     def test_request_from_a_file(self):
         ed = Scripted([

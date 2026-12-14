@@ -16,6 +16,7 @@ import string
 import subprocess
 import sys
 import time
+import urllib.error
 from importlib import metadata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -295,7 +296,10 @@ def evaluate(run_dir, n=100):
         k: {"shape": list(w.shape), "relative_change": float(np.linalg.norm(w - w0[k]) / np.linalg.norm(w0[k])),
             "sha256_bf16": hashlib.sha256(S.bf16_bits(w).tobytes()).hexdigest()} for k, w in edit.items()})
     if cfg["editor"].get("unload"):
-        E.unload(cfg["editor"])
+        try:
+            E.unload(cfg["editor"])
+        except urllib.error.URLError as e:
+            print(f"could not reach the editor model, so it is taken as already out of memory ({e})", file=sys.stderr)
     res = srv.generate(heldout(n), ["original", "edited"], edit, cfg["limits"]["max_tokens"], out, "heldout")
     dump(os.path.join(out, "scores.json"), {"n_per_set": n, "edit_hash": edit_hash(work), **res})
     return res
