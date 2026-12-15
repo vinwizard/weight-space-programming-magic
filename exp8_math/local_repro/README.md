@@ -22,6 +22,7 @@ nohup nice -n 10 .venv/bin/python score.py their_edit our_edit base > out/score.
 
 | File | What it does |
 |---|---|
+| `exp8_common.py` | imported by the scripts below and by `../../edit_harness`: puts `../code` on the import path, stubs `mcqa`, picks the held-out problems |
 | `download.py` | downloads `Qwen/Qwen3.5-0.8B` at the revision `../code/apply_edit.py` names (`2fc0636…`) and writes `weights/base`: the release's `model.language_model.*` tensors with the configs of `../base_model/Qwen3.5-0.8B-text` (the text-only model the experiment edited) |
 | `replay_edit.py` | rebuilds the p50c edit with `../code/apply_edit.py`, which checks the sha256 of every base and rebuilt tensor against the evaluated checkpoint |
 | `find_loop.py` | transformers on `mps`: forward passes on Astra's 8 matched texts, the per-layer loop direction, the loop-growth table |
@@ -79,7 +80,7 @@ layer  contrast norm  block growth     MLP  attention
 
 "contrast norm" is `|diffH[l+1]|`; "block growth" is how much layer `l` adds to the loop contrast along its own
 direction, `(diffH[l+1] - diffH[l]) . u`; "MLP" is the part its MLP writes, `(W_down @ mean activation contrast) . u`;
-"attention" is the rest. Layers 15 and 19 grow the loop the most, and their MLPs write the largest share of it. This is
+"attention" is the rest. Layers 15 and 19 grow the loop the most, and their MLPs write more of it than any other layer's MLP. This is
 the table Astra printed in turn t010 (`../runs/p50c/turns/t011/prompt.txt`); every value agrees to about 0.002
 (layer 15: 0.4716 here, 0.472 there; layer 19: 0.5285 here, 0.5304 there).
 
@@ -105,7 +106,7 @@ generation took about 80 minutes for the three models on the M5 Pro):
 | Our edit (`make_edit.py`) | 11.0 % | 33.0 % | 89 % | 66 % | 1 of 155 |
 
 The post, at 32,768 tokens and 4 / 2 samples on the full sets: original 7.9 / 13.8, p50c 48.1 / 67.1 (MATH-500 /
-GSM8K). At 8,192 tokens the same gap shows, only smaller: both edits about triple GSM8K and more than double the original's
+GSM8K). At 8,192 tokens the same gap shows, only smaller: both edits about triple GSM8K and about double the original's
 MATH-500 (with 100 problems one standard error is about 3-5 points, so their edit and ours are not clearly apart). Most
 edited answers still reach 8,192 tokens, but they no longer end in a loop ("verbatim loop" = `../code/mathqa.py`'s
 `loop_signals` test: the text ends with one block repeated at least 3 times): they are cut while still reasoning.
@@ -116,7 +117,7 @@ above this cap, which is why the paper's 32k cap shows a much larger gain.
 
 - **The forward-pass server is not in the repo.** `hidden_l` is taken as transformers' `hidden_states[l]` (the
   embeddings, then the output of each of the 24 layers) and `mlp_act_l` as the input of `down_proj` (3,584 values).
-  The token counts match `fwd_4` exactly and the t010 table matches to 3 decimals, so these readings are right.
+  The token counts match `fwd_4` exactly and the t010 table matches to about 0.002, so these readings are right.
 - **The sign of `u`.** Turn t068 flipped `u` to point along the loop contrast of another pass (`fwd_24`, last 24
   tokens); here `u` points along (looping - productive) of `fwd_4` by construction. Same 64 columns, so same sign.
 - **Scoring is not the paper's evaluation.** mlx-lm on the Mac instead of vLLM; 1 sample per problem instead of 4
@@ -129,5 +130,5 @@ above this cap, which is why the paper's 32k cap shows a much larger gain.
   whose loader maps the same `model.language_model.*` tensor names. `score.py` starts a new mlx-lm batch generator
   every 64 prompts: one generator for all 200 stopped after ~140 answers with `[metal::malloc] Resource limit (499000)
   exceeded` (its per-answer presence-penalty buffers).
-- `../code/mathqa.py` imports a multiple-choice module (`mcqa`) that is not in the repo; `score.py` stubs it, since
-  grading never calls it.
+- `../code/mathqa.py` imports a multiple-choice module (`mcqa`) that is not in the repo; `exp8_common.py` stubs it,
+  since grading never calls it.

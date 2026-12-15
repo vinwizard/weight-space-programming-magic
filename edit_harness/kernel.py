@@ -1,6 +1,7 @@
 """The editor's persistent Python kernel (exp 8's, exp8_math/runs/p50c/message.txt:8): one child process that exec()s
-every code block into the same globals, like a notebook. It runs confined: no network, writes only in its work folder, and
-no reads of the home folder or the run's parent folder, except the work folder, the model, the practice problems and Python itself (macOS sandbox-exec; Linux bubblewrap).
+every code block into the same globals, like a notebook. It runs confined (macOS sandbox-exec; Linux bubblewrap): no
+network, writes only in its work folder, and no reads of the home folder or the folder that holds the runs, except the
+work folder, the model, the practice problems and Python itself.
 check_edit() is the one copy of save_edit's refusal rules; the forward-pass tool applies it again before using an edit.
     child: python -I kernel.py <work dir> <frozen tensor names as JSON>"""
 import ast
@@ -127,9 +128,9 @@ class Kernel:
         tmp = os.path.join(self.work, "tmp")   # the kernel's only writable places: its folder and this temp folder in it
         os.makedirs(tmp, exist_ok=True)
         self.err = open(self.log, "a")   # the kernel's stderr: C-level output and crashes
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME") or k.endswith("_NUM_THREADS")}
         self.p = subprocess.Popen(self.prefix + [sys.executable, "-I", os.path.abspath(__file__), self.work,
-                                                 json.dumps(self.frozen)], env={**{k: v for k, v in os.environ.items() if k in ("PATH", "HOME")
-                                                    or k.endswith("_NUM_THREADS")}, "TMPDIR": tmp},
+                                                 json.dumps(self.frozen)], env={**env, "TMPDIR": tmp},
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True)
         if self._read(300) != "ready":
             raise RuntimeError(f"the kernel did not start (see {self.log})")

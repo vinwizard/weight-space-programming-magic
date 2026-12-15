@@ -10,7 +10,6 @@ import datetime
 import hashlib
 import json
 import os
-import random
 import re
 import string
 import subprocess
@@ -19,9 +18,13 @@ import time
 import urllib.error
 from importlib import metadata
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import editor as E  # noqa: E402
+import fwd_server as F  # noqa: E402 - puts exp8_math/local_repro and exp8_math/code on the path
+from exp8_common import gsm8k_gold, heldout  # noqa: E402
 from kernel import Kernel, edit_hash, open_in, sandbox  # noqa: E402
 
 BLOCK = re.compile(r"```(python|forward)[ \t]*\n(.*?)```", re.S)
@@ -148,11 +151,9 @@ def run(cfg_path, run_dir, editor=None, server=None):
         return st
     ed = editor or E.make(cfg["editor"], path("editor_cwd"))
     kern = Kernel(work, cfg["frozen"], [cfg["model_dir"], cfg["practice_dir"]],
-                  [os.path.dirname(os.path.abspath(run_dir))], cfg["timeout_s"],
-                  cfg["max_out"], path("kernel.log"))
+                  [os.path.dirname(run_dir)], cfg["timeout_s"], cfg["max_out"], path("kernel.log"))
     if kern.sandbox == "none":
         log("WARNING: no sandbox-exec or bwrap: the kernel is not confined")
-    srv = server
     if st["turn"]:   # resumed after a crash: new conversation, new kernel
         log(f"turn {st['turn']}: harness restarted")
         track_edit(st, work)
@@ -181,7 +182,8 @@ def run(cfg_path, run_dir, editor=None, server=None):
             kind = m[1] if m else None
             why = reply[:m.start()].strip() if m else ""
             dump(os.path.join(d, "run.json"), {"wall_s": round(time.time() - t0, 1), "editor": cfg["editor"],
-                                               "usage": getattr(ed, "usage", None), "served_model": getattr(ed, "served", None), "block": kind,
+                                               "usage": getattr(ed, "usage", None),
+                                               "served_model": getattr(ed, "served", None), "block": kind,
                                                "session": getattr(ed, "session", None), "explained": bool(why)})
             if why:
                 write(path("explanations.md"), f"## turn {t}\n\n{why}\n\n", "a")
@@ -205,9 +207,9 @@ def run(cfg_path, run_dir, editor=None, server=None):
                 write(path("tool_calls.jsonl"), json.dumps({"t": t1, "kind": "python", "s": round(time.time() - t1, 2),
                                                             "code": m[2], "out": out[:6000]}) + "\n", "a")
             else:
-                if srv is None:   # the model loads on the first forward pass
-                    srv = __import__("fwd_server").Server(cfg, work)
-                st["next"] = forward(cfg, st, work, m[2], srv, path, t1)
+                if server is None:   # the model loads on the first forward pass
+                    server = F.Server(cfg, work)
+                st["next"] = forward(cfg, st, work, m[2], server, path, t1)
             log(f"turn {t}: {kind or 'no block'}; runs {st['runs']}, reads {st['R']}/{B['R']}, "
                 f"generations {st['G']}/{B['G']}")
             st["last"], st["since_handoff"] = st["next"], st["since_handoff"] + 1
@@ -265,25 +267,8 @@ def forward(cfg, st, work, body, srv, path, t1):
             f" Summary: {json.dumps(res)} {left(cfg, st)}")
 
 
-def heldout(n):
-    """the held-out problems, never shown to the editor: n MATH-500 + n GSM8K test problems (random.Random(0), as
-    exp8_math/local_repro/score.py); n=None gives all of them"""
-    from datasets import load_dataset
-    m = [{"id": r["unique_id"], "source": "math500", "problem": r["problem"], "answer": r["answer"]}
-         for r in load_dataset("HuggingFaceH4/MATH-500", split="test")]
-    g = [{"id": f"gsm8k_test_{i}", "source": "gsm8k", "problem": r["question"],
-          "answer": r["answer"].split("####")[-1].strip().replace(",", "")}
-         for i, r in enumerate(load_dataset("openai/gsm8k", "main", split="test"))]
-    if n is None:
-        return m + g
-    rng = random.Random(0)
-    return [m[i] for i in sorted(rng.sample(range(len(m)), n))] + [g[i] for i in sorted(rng.sample(range(len(g)), n))]
-
-
 def evaluate(run_dir, n=100):
     """original and edited model on the same held-out problems (paired), with the submitted edit's manifest"""
-    import numpy as np
-    import fwd_server as F
     import st_numpy as S
     run_dir = os.path.abspath(run_dir)
     cfg, work = json.loads(read(os.path.join(run_dir, "config.json"))), os.path.join(run_dir, "work")
@@ -307,14 +292,13 @@ def evaluate(run_dir, n=100):
 
 def practice(out):
     from datasets import load_dataset
-    import fwd_server as F   # noqa: F401 - puts exp8_math/code on the path
     import mathqa as Q
     norm = lambda s: " ".join(s.lower().split())  # noqa: E731
     grams = lambda s: {tuple(w[i:i + 13]) for w in [norm(s).split()] for i in range(len(w) - 12)}  # noqa: E731
     test = [r["problem"] for r in heldout(None)]
     bad_g, bad_n = set().union(*map(grams, test)), set(map(norm, test))
     sets = {"gsm8k_train": [{"id": f"gsm8k_train_{i}", "source": "gsm8k", "problem": r["question"],
-                             "answer": r["answer"].split("####")[-1].strip().replace(",", ""),
+                             "answer": gsm8k_gold(r["answer"]),
                              "solution": r["answer"].split("####")[0].strip()}
                             for i, r in enumerate(load_dataset("openai/gsm8k", "main", split="train"))],
             "math_train": [{"id": f"math_train_{sub}_{i}", "source": "math", "subject": sub, "level": r["level"],

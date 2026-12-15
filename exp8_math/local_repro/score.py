@@ -5,33 +5,17 @@ Answers are appended to out/<model>/answers.jsonl, so a rerun resumes where it s
     python score.py base their_edit our_edit      (folders under weights/; prints the table of every scored model)"""
 import json
 import os
-import random
 import sys
-import types
 
 import mlx.core as mx
-from datasets import load_dataset
 from mlx_lm import load
 from mlx_lm.generate import BatchGenerator
 from mlx_lm.sample_utils import make_logits_processors, make_sampler
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.dont_write_bytecode = True   # keep ../code free of __pycache__
-sys.path.insert(0, os.path.join(HERE, "..", "code"))
-sys.modules.setdefault("mcqa", types.SimpleNamespace(loop_signals=lambda t: {"repetitive_end": None}))   # mathqa imports it
-import mathqa as Q  # noqa: E402
+from exp8_common import HERE, heldout  # puts ../code on the path
+import mathqa as Q
 
 N, MAX_TOKENS, BATCH, CHUNK = 100, 8192, 32, 64
-
-
-def problems():
-    m = load_dataset("HuggingFaceH4/MATH-500", split="test")
-    g = load_dataset("openai/gsm8k", "main", split="test")
-    rows = [{"set": "math500", "id": r["unique_id"], "problem": r["problem"], "answer": r["answer"]} for r in m]
-    gs = [{"set": "gsm8k", "id": f"gsm8k_test_{i}", "problem": r["question"],
-           "answer": r["answer"].split("####")[-1].strip().replace(",", "")} for i, r in enumerate(g)]
-    rng = random.Random(0)
-    return [rows[i] for i in sorted(rng.sample(range(len(rows)), N))] + [gs[i] for i in sorted(rng.sample(range(len(gs)), N))]
 
 
 def generate(name, todo):
@@ -93,7 +77,7 @@ def table():
 
 
 if __name__ == "__main__":
-    todo = problems()
+    todo = [{"set": r.pop("source"), **r} for r in heldout(N)]
     for name in sys.argv[1:]:
         os.makedirs(os.path.join(HERE, "out", name), exist_ok=True)
         generate(name, todo)
